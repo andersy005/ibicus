@@ -93,6 +93,49 @@ class SeasonalRunningWindowDebiaser(Debiaser):
         """
         pass
 
+    def _build_window_index_cache(self, time_obs, time_cm_hist, time_cm_future):
+        """Pre-compute all DOY window index arrays once.
+
+        These arrays depend only on the time coordinates, not the data values,
+        so they are identical for every spatial location. Computing them once
+        here and reusing in apply_location() avoids O(n_locations × n_windows)
+        redundant numpy operations.
+        """
+        doys_obs = day_of_year(np.asarray(time_obs))
+        doys_cm_hist = day_of_year(np.asarray(time_cm_hist))
+        doys_cm_future = day_of_year(np.asarray(time_cm_future))
+
+        windows = []
+        for window_center, indices_bias_corrected_values in self.running_window.use(doys_cm_future):
+            indices_window_obs = self.running_window.get_indices_vals_in_window(doys_obs, window_center)
+            indices_window_cm_hist = self.running_window.get_indices_vals_in_window(doys_cm_hist, window_center)
+            indices_window_cm_future = self.running_window.get_indices_vals_in_window(doys_cm_future, window_center)
+            mask_vals_to_adjust = RunningWindowOverDaysOfYear.get_mask_vals_to_adjust_in_window(
+                indices_window_cm_future, indices_bias_corrected_values
+            )
+            windows.append((
+                indices_bias_corrected_values,
+                indices_window_obs,
+                indices_window_cm_hist,
+                indices_window_cm_future,
+                mask_vals_to_adjust,
+            ))
+        return windows
+
+    def apply(self, obs, cm_hist, cm_future, progressbar=True, parallel=False,
+              nr_processes=4, failsafe=False, **kwargs):
+        if self.running_window_mode:
+            time_obs = kwargs.get("time_obs")
+            time_cm_hist = kwargs.get("time_cm_hist")
+            time_cm_future = kwargs.get("time_cm_future")
+            if all(t is not None for t in (time_obs, time_cm_hist, time_cm_future)):
+                kwargs["_precomputed_windows"] = self._build_window_index_cache(
+                    time_obs, time_cm_hist, time_cm_future
+                )
+        return super().apply(obs, cm_hist, cm_future, progressbar=progressbar,
+                             parallel=parallel, nr_processes=nr_processes,
+                             failsafe=failsafe, **kwargs)
+
     def apply_location(
         self,
         obs: np.ndarray,
@@ -101,6 +144,7 @@ class SeasonalRunningWindowDebiaser(Debiaser):
         time_obs: Optional[np.ndarray] = None,
         time_cm_hist: Optional[np.ndarray] = None,
         time_cm_future: Optional[np.ndarray] = None,
+        _precomputed_windows=None,
     ) -> np.ndarray:
         """
         Applies the debiaser at one location.
@@ -121,6 +165,29 @@ class SeasonalRunningWindowDebiaser(Debiaser):
         """
 
         if self.running_window_mode:
+            if _precomputed_windows is not None:
+                # Fast path: window index arrays were pre-computed once in apply().
+                debiased_cm_future = np.empty_like(cm_future)
+                for (
+                    indices_bias_corrected_values,
+                    indices_window_obs,
+                    indices_window_cm_hist,
+                    indices_window_cm_future,
+                    mask_vals_to_adjust_in_window,
+                ) in _precomputed_windows:
+                    debiased_cm_future[indices_bias_corrected_values] = (
+                        self.apply_on_seasonal_window(
+                            obs=obs[indices_window_obs],
+                            cm_hist=cm_hist[indices_window_cm_hist],
+                            cm_future=cm_future[indices_window_cm_future],
+                            time_obs=time_obs[indices_window_obs] if time_obs is not None else None,
+                            time_cm_hist=time_cm_hist[indices_window_cm_hist] if time_cm_hist is not None else None,
+                            time_cm_future=time_cm_future[indices_window_cm_future] if time_cm_future is not None else None,
+                        )[mask_vals_to_adjust_in_window]
+                    )
+                return debiased_cm_future
+
+            # Fallback: time arrays not pre-computed (e.g. apply_location called directly).
             if time_obs is None or time_cm_hist is None or time_cm_future is None:
                 warnings.warn(
                     """Debiaser runs without time-information for at least one of obs, cm_hist or cm_future.

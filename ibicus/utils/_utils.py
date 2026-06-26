@@ -21,7 +21,9 @@ def get_chunked_mean(x: np.ndarray, n: int) -> np.ndarray:
 
 def get_yearly_means(x: np.ndarray, years: np.ndarray) -> np.ndarray:
     """Gets an array of yearly means of a timeseries x where each value has a corresponding year in years."""
-    return np.array([np.mean(x[years == i_year]) for i_year in np.unique(years)])
+    _, inverse = np.unique(years, return_inverse=True)
+    counts = np.bincount(inverse)
+    return np.bincount(inverse, weights=x) / counts
 
 
 def get_years_and_yearly_means(x: np.ndarray, years: np.ndarray) -> np.ndarray:
@@ -128,7 +130,8 @@ _year = np.vectorize(_year)
 def year(x):
     x = np.array(x)
     if np.issubdtype(x.dtype, np.datetime64):
-        x = x.astype("datetime64[D]").astype(object)
+        return x.astype("datetime64[Y]").astype(int) + 1970
+    x = x.astype("datetime64[D]").astype(object)
     return _year(x)
 
 
@@ -152,7 +155,10 @@ _day_of_year = np.vectorize(_day_of_year)
 def day_of_year(x):
     x = np.array(x)
     if np.issubdtype(x.dtype, np.datetime64):
-        x = x.astype("datetime64[D]").astype(object)
+        days = x.astype("datetime64[D]")
+        year_starts = days.astype("datetime64[Y]").astype("datetime64[D]")
+        return (days - year_starts).astype(int) + 1
+    x = x.astype("datetime64[D]").astype(object)
     return _day_of_year(x)
 
 

@@ -15,7 +15,6 @@ import attrs
 import numpy as np
 import scipy.optimize
 import scipy.stats
-import statsmodels.distributions.empirical_distribution
 
 
 class StatisticalModel(ABC):
@@ -565,8 +564,7 @@ def ecdf(x: np.ndarray, y: np.ndarray, method: str = "step_function") -> np.ndar
         q_vals_for_p_grid = np.quantile(x, p_grid)
         return np.interp(y, q_vals_for_p_grid, p_grid)
     elif method == "step_function":
-        step_function = statsmodels.distributions.empirical_distribution.ECDF(x)
-        return step_function(y)
+        return np.searchsorted(np.sort(x), y, side="right") / len(x)
     else:
         raise ValueError(
             'method needs to be one of ["kernel_density", "linear_interpolation", "step_function"] '
